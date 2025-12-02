@@ -1,49 +1,58 @@
 import json
+import requests
 from py_clob_client.client import ClobClient
 from datetime import datetime
 import logging
 import time
 
+GAMMA_URL = "https://gamma-api.polymarket.com"
+
+def fetch_active_markets_from_gamma(limit=100):
+    """Fetches active, non-closed markets from the Gamma API."""
+    params = {
+        "closed": "false",
+        "order": "volume_24hr",
+        "ascending": "false",
+        "limit": limit
+    }
+    try:
+        response = requests.get(f"{GAMMA_URL}/markets", params=params)
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.RequestException as e:
+        logging.error(f"Error fetching markets from Gamma API: {e}")
+        return []
+
 def scan_and_filter_markets(client: ClobClient, config: dict):
     """
-    Finds the first eligible market to track.
-
-    Args:
-        client: An instance of ClobClient.
-        config: The configuration dictionary.
-
-    Returns:
-        A dictionary representing a single market to track, or None.
+    Finds the first eligible market to track using the Gamma API for discovery.
     """
-    logging.info("🔎 Indexing for a new market to track...")
+    logging.info("Indexing for a new market to track...")
     
-    try:
-        markets = client.get_markets() # Fetch all available markets
-        # Filter for active and not closed markets as per user's instruction
-        markets["data"] = [m for m in markets["data"] if m.get("active") and not m.get("closed")]
-    except Exception as e:
-        logging.error(f"Failed to fetch markets: {e}")
+    markets = fetch_active_markets_from_gamma()
+    if not markets:
+        logging.warning("No active markets found from Gamma API.")
         return None
 
-    for market_summary in markets["data"]:
+    logging.info(f"Found {len(markets)} active markets from Gamma API.")
+
+    for market_summary in markets:
         try:
             logging.debug(f"Processing market: {json.dumps(market_summary, indent=2)}")
             # Basic filters on summary data
-            if len(market_summary.get("tokens", [])) != 2:
+            if len(market_summary.get("clobTokenIds", [])) != 2:
                 continue
             if float(market_summary.get("volume", 0)) < config["strategy"]["min_volume_usd"]:
                 continue
             if any(tag in config["strategy"]["blacklisted_tags"] for tag in market_summary.get("tags", [])):
                 continue
 
-            # Identify YES and NO tokens from summary
-            yes_token_summary = next((t for t in market_summary["tokens"] if t["outcome"] == "Yes"), None)
-            no_token_summary = next((t for t in market_summary["tokens"] if t["outcome"] == "No"), None)
-            if not yes_token_summary or not no_token_summary:
-                continue
+            # The Gamma API provides clobTokenIds directly
+            yes_token_id = market_summary["clobTokenIds"][0]
+            no_token_id = market_summary["clobTokenIds"][1]
 
             # Fetch full order book to get the most accurate current price
-            order_book = client.get_order_book(yes_token_summary["token_id"])
+            order_book = client.get_order_book(yes_token_id)
             if not order_book or not order_book.bids or not order_book.asks:
                 continue
             
@@ -55,20 +64,20 @@ def scan_and_filter_markets(client: ClobClient, config: dict):
                 continue
 
             # Found a market, return it immediately
-            logging.info(f"👀 Found new market to track: {market_summary['question']}")
+            logging.info(f"Found new market to track: {market_summary['question']}")
             logging.info(f"   Baseline YES price: {yes_price:.2f}")
             return {
                 "condition_id": market_summary["condition_id"],
                 "question": market_summary["question"],
-                "yes_token_id": yes_token_summary["token_id"],
-                "no_token_id": no_token_summary["token_id"],
+                "yes_token_id": yes_token_id,
+                "no_token_id": no_token_id,
                 "baseline_price": yes_price
             }
         except Exception as e:
             logging.debug(f" -> Skipping market {market_summary.get('question', 'N/A')} due to error: {e}")
             continue
 
-    logging.warning("No eligible markets found in this scan.")
+    logging.warning("No eligible CLOB markets found in this scan.")
     return None
 
 if __name__ == '__main__':
