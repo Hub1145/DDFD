@@ -1,0 +1,20 @@
+{
+  "api": {
+    "host": "https://clob.polymarket.com",
+    "chain_id": 137,
+    "api_key": "019ad971-4890-7f01-8b50-ec50353318bf",
+    "api_secret": "cYlXmmoohZSNxTVL2H1UGHRg48Y4xMU7BUdn_b1uIts=",
+    "api_passphrase": "1e40b8f386b6539757700c3f7171af4caf75d52cc11520276a4d9b1690c9fcde"
+  },
+  "strategy": {
+    "spike_threshold_absolute": 0.20,
+    "min_volume_usd": 1000,
+    "trade_size_usdc": 10,
+    "poll_interval_seconds": 60,
+    "profit_target_percent": 0.13,
+    "blacklisted_tags": ["Sports", "Crypto", "NFL", "NBA"]
+  },
+  "logging": {
+    "level": "DEBUG"
+  }
+}
