@@ -18,14 +18,20 @@ def scan_and_filter_markets(client: ClobClient, config: dict):
     logging.info("🔎 Indexing for a new market to track...")
     
     try:
-        markets = client.get_markets() # Fetch all available markets
+        logging.info("Fetching markets from API...")
+        markets = client.get_markets()
+        logging.debug(f"Raw API response: {json.dumps(markets, indent=2)}")
+
         # Filter for active and not closed markets as per user's instruction
         markets["data"] = [m for m in markets["data"] if m.get("active") and not m.get("closed")]
+        logging.info(f"Found {len(markets['data'])} active markets.")
     except Exception as e:
         logging.error(f"Failed to fetch markets: {e}")
         return None
 
-    for market_summary in markets["data"]:
+    for i, market_summary in enumerate(markets["data"]):
+        if i >= 100:
+            break
         try:
             logging.debug(f"Processing market: {json.dumps(market_summary, indent=2)}")
             # Basic filters on summary data
