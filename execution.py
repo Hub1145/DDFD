@@ -7,23 +7,25 @@ import time
 def get_best_bid(client: ClobClient, token_id: str):
     """Fetches the order book for a given token and returns the best bid price."""
     try:
-        orderbook = client.get_orderbook(token_id)
-        if orderbook.bids:
+        orderbook = client.get_order_book(token_id)
+        if orderbook and orderbook.bids:
             return float(orderbook.bids[0].price)
     except Exception as e:
         logging.error(f"Could not fetch order book for token {token_id}: {e}")
     return None
 
-def enter_position(client: ClobClient, market_info: dict, config: dict):
+def fade_the_pop(client: ClobClient, market_info: dict, config: dict):
     """
-    Executes the entry logic for a trade by placing a Limit Buy on the 'NO' token.
+    Executes the "Fade the Pop" strategy:
+    1. Fetches the best bid for the 'NO' token.
+    2. Places a Limit Buy order at that price.
     Returns a dictionary with order details if successful.
     """
     no_token_id = market_info["no_token_id"]
-    logging.info(f"🛒 Executing entry for market: {market_info['question']}")
+    logging.info(f" Fading the pop for market: {market_info['question']}")
 
     best_bid_price = get_best_bid(client, no_token_id)
-    if best_bid_price is None or best_bid_price == 0:
+    if not best_bid_price or best_bid_price == 0:
         logging.warning(f"No valid bids found for token {no_token_id}. Cannot enter position.")
         return None
 
@@ -38,13 +40,10 @@ def enter_position(client: ClobClient, market_info: dict, config: dict):
     )
 
     try:
-        # Note: Placing orders requires API credentials, which should be set on the client in main.py
-        # For this modular function, we assume the client is ready.
         signed_order = client.create_order(order_args)
         resp = client.post_order(signed_order)
         logging.info(f"✅ Successfully placed Limit Buy order for {size_to_buy} 'No' contracts at {best_bid_price:.2f}.")
         
-        # Return a dictionary with all necessary info for tracking
         return {
             "order_id": resp.order_id,
             "question": market_info["question"],
