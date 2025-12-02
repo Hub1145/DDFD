@@ -77,7 +77,7 @@ def main():
     active_positions = {} # { condition_id: { ...details from enter_position... } }
     open_exit_orders = {} # { order_id: { ...details from exit_position... } }
 
-    logging.info("🚀 Starting main trading loop...")
+    logging.info("Starting main trading loop...")
     while True:
         try:
             # -- Step 1: Find a new market if we aren't tracking one --
@@ -154,7 +154,7 @@ def main():
             logging.critical(f"An unexpected error occurred in the main loop: {e}", exc_info=True)
 
         poll_interval = config["strategy"]["poll_interval_seconds"]
-        logging.info(f"⏳ Waiting for {poll_interval} seconds before next cycle...")
+        logging.info(f"Waiting for {poll_interval} seconds before next cycle...")
         time.sleep(poll_interval)
 
 

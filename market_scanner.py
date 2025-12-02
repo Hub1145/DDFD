@@ -15,16 +15,19 @@ def scan_and_filter_markets(client: ClobClient, config: dict):
     Returns:
         A dictionary representing a single market to track, or None.
     """
-    logging.info("🔎 Indexing for a new market to track...")
+    logging.info("Indexing for a new market to track...")
     
     try:
         logging.info("Fetching markets from API...")
         markets = client.get_markets()
         logging.debug(f"Raw API response: {json.dumps(markets, indent=2)}")
 
-        # Filter for active and not closed markets as per user's instruction
-        markets["data"] = [m for m in markets["data"] if m.get("active") and not m.get("closed")]
-        logging.info(f"Found {len(markets['data'])} active markets.")
+        # Filter for active, non-closed markets with order book enabled
+        markets["data"] = [
+            m for m in markets["data"]
+            if m.get("active") and not m.get("closed") and m.get("enable_order_book")
+        ]
+        logging.info(f"Found {len(markets['data'])} active CLOB markets.")
     except Exception as e:
         logging.error(f"Failed to fetch markets: {e}")
         return None
@@ -61,7 +64,7 @@ def scan_and_filter_markets(client: ClobClient, config: dict):
                 continue
 
             # Found a market, return it immediately
-            logging.info(f"👀 Found new market to track: {market_summary['question']}")
+            logging.info(f"Found new market to track: {market_summary['question']}")
             logging.info(f"   Baseline YES price: {yes_price:.2f}")
             return {
                 "condition_id": market_summary["condition_id"],
