@@ -7,12 +7,13 @@
     "api_passphrase": "1e40b8f386b6539757700c3f7171af4caf75d52cc11520276a4d9b1690c9fcde"
   },
   "strategy": {
-    "spike_threshold_absolute": 0.20,
-    "min_volume_usd": 1000,
+    "min_volume_usd": 5000,
+    "degen_price_range": [0.05, 0.20],
+    "degen_categories": ["Crypto", "Politics", "Global Events"],
     "trade_size_usdc": 10,
     "poll_interval_seconds": 60,
     "profit_target_percent": 0.13,
-    "blacklisted_tags": ["Sports", "Crypto", "NFL", "NBA"]
+    "blacklisted_tags": ["Sports", "NFL", "NBA"]
   },
   "logging": {
     "level": "DEBUG"
