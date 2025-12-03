@@ -1,11 +1,16 @@
 import json
 import time
 import logging
-import sys # Added for stdout reconfigure
-import io # Added for stdout reconfigure
-from py_clob_client.client import ClobClient
+try:
+    from py_clob_client.client import ClobClient
+except ImportError:
+    print("py_clob_client is not installed. Please install it with 'pip install py_clob_client'")
+    exit()
+from py_clob_client.clob_types import ApiCreds
 from market_scanner import scan_and_filter_markets
-from execution import enter_position, exit_position, emergency_market_sell
+from execution import buy_no_token, exit_position, emergency_market_sell
+
+import os
 
 class EmojiFormatter(logging.Formatter):
     """A custom logging formatter that adds emojis based on the log level."""
@@ -46,8 +51,9 @@ def setup_logging(config: dict):
 
 def main():
     """The main entry point for the trading bot."""
-    # Ensure stdout is reconfigured for UTF-8 early
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+    # Set console to UTF-8 on Windows
+    if os.name == 'nt':
+        os.system('chcp 65001')
 
     with open('config.json', 'r') as f:
         config = json.load(f)
@@ -55,10 +61,16 @@ def main():
     setup_logging(config)
     
     try:
-        # Read-only client for scanning
+        # Trading client with API credentials
+        creds = ApiCreds(
+            api_key=config["api"]["api_key"],
+            api_secret=config["api"]["api_secret"],
+            api_passphrase=config["api"]["api_passphrase"],
+        )
         client = ClobClient(
             host=config["api"]["host"],
             chain_id=config["api"]["chain_id"],
+            creds=creds
         )
         logging.info("Successfully initialized ClobClient.")
     except Exception as e:
@@ -94,15 +106,10 @@ def main():
 
                         logging.info(f"Monitoring '{tracked_market['question'][:40]}...' | Base: {baseline_price:.2f} | Curr: {current_yes_price:.2f} | Diff: {diff:.2f}")
 
-                        if diff >= config["strategy"]["spike_threshold_absolute"]:
-                            logging.info(f"📈 Spike Detected in market: {tracked_market['question']}")
-                            entry_details = enter_position(client, tracked_market, config)
-                            if entry_details:
-                                active_positions[condition_id] = entry_details
-                                logging.info(f"Placed entry order {entry_details['order_id']}. Finding new market.")
-                            tracked_market = None
-                    else:
-                        logging.warning(f"Could not get order book for '{tracked_market['question']}'. Finding new market.")
+                        entry_details = buy_no_token(client, tracked_market, config)
+                        if entry_details:
+                            active_positions[condition_id] = entry_details
+                            logging.info(f"Placed entry order {entry_details['order_id']}. Finding new market.")
                         tracked_market = None
 
                 except Exception as e:

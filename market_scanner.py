@@ -1,74 +1,96 @@
 import json
+import requests
 from py_clob_client.client import ClobClient
 from datetime import datetime
 import logging
 import time
 
+GAMMA_URL = "https://gamma-api.polymarket.com"
+
+def get_market_details(condition_id: str):
+    """Fetches full details for a single market from the Gamma API."""
+    try:
+        response = requests.get(f"{GAMMA_URL}/markets/{condition_id}")
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.RequestException as e:
+        logging.error(f"Error fetching market details for {condition_id}: {e}")
+        return None
+
+def fetch_active_events_from_gamma(limit=20):
+    """Fetches active, non-closed events from the Gamma API."""
+    params = {
+        "closed": "false",
+        "order": "volume",
+        "ascending": "false",
+        "limit": limit
+    }
+    try:
+        response = requests.get(f"{GAMMA_URL}/events", params=params)
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.RequestException as e:
+        logging.error(f"Error fetching events from Gamma API: {e}")
+        return []
+
 def scan_and_filter_markets(client: ClobClient, config: dict):
     """
-    Finds the first eligible market to track.
-
-    Args:
-        client: An instance of ClobClient.
-        config: The configuration dictionary.
-
-    Returns:
-        A dictionary representing a single market to track, or None.
+    Finds the first eligible market to track using the "Degen" strategy.
     """
     logging.info("🔎 Indexing for a new market to track...")
     
-    try:
-        markets = client.get_markets() # Fetch all available markets
-        # Filter for active and not closed markets as per user's instruction
-        markets["data"] = [m for m in markets["data"] if m.get("active") and not m.get("closed")]
-    except Exception as e:
-        logging.error(f"Failed to fetch markets: {e}")
+    events = fetch_active_events_from_gamma()
+    if not events:
+        logging.warning("No active events found from Gamma API.")
         return None
 
-    for market_summary in markets["data"]:
-        try:
-            logging.debug(f"Processing market: {json.dumps(market_summary, indent=2)}")
-            # Basic filters on summary data
-            if len(market_summary.get("tokens", [])) != 2:
-                continue
-            if float(market_summary.get("volume", 0)) < config["strategy"]["min_volume_usd"]:
-                continue
-            if any(tag in config["strategy"]["blacklisted_tags"] for tag in market_summary.get("tags", [])):
+    logging.info(f"Found {len(events)} active events from Gamma API.")
+
+    for event in events:
+        for market in event.get("markets", []):
+            try:
+                raw_prices = market.get('outcomePrices')
+
+                if isinstance(raw_prices, str):
+                    prices = json.loads(raw_prices)
+                else:
+                    prices = raw_prices
+
+                if not prices or len(prices) < 2:
+                    continue
+
+                yes_price = float(prices[0])
+                no_price = float(prices[1])
+
+                if 0.05 < yes_price < 0.20:
+                    logging.info(f"🚨 OPPORTUNITY FOUND: {event.get('title', 'No Title')}")
+                    logging.info(f"   Yes Price: {yes_price} | No Price: {no_price}")
+                    logging.info(f"   Volume: ${event.get('volume')}")
+
+                    full_market = get_market_details(market["condition_id"])
+                    if not full_market or len(full_market.get("outcomes", [])) != 2:
+                        continue
+
+                    yes_outcome = next((o for o in full_market["outcomes"] if o["name"] == "Yes"), None)
+                    no_outcome = next((o for o in full_market["outcomes"] if o["name"] == "No"), None)
+
+                    if not yes_outcome or not no_outcome:
+                        continue
+
+                    yes_token_id = yes_outcome["clobTokenId"]
+                    no_token_id = no_outcome["clobTokenId"]
+
+                    return {
+                        "condition_id": market["condition_id"],
+                        "question": event.get('title', 'No Title'),
+                        "yes_token_id": yes_token_id,
+                        "no_token_id": no_token_id,
+                        "baseline_price": yes_price
+                    }
+            except Exception as e:
                 continue
 
-            # Identify YES and NO tokens from summary
-            yes_token_summary = next((t for t in market_summary["tokens"] if t["outcome"] == "Yes"), None)
-            no_token_summary = next((t for t in market_summary["tokens"] if t["outcome"] == "No"), None)
-            if not yes_token_summary or not no_token_summary:
-                continue
-
-            # Fetch full order book to get the most accurate current price
-            order_book = client.get_order_book(yes_token_summary["token_id"])
-            if not order_book or not order_book.bids or not order_book.asks:
-                continue
-            
-            # Use midpoint for baseline price
-            yes_price = (float(order_book.bids[0].price) + float(order_book.asks[0].price)) / 2
-            
-            # Final price range filter
-            if not (0.01 < yes_price < 0.80):
-                continue
-
-            # Found a market, return it immediately
-            logging.info(f"👀 Found new market to track: {market_summary['question']}")
-            logging.info(f"   Baseline YES price: {yes_price:.2f}")
-            return {
-                "condition_id": market_summary["condition_id"],
-                "question": market_summary["question"],
-                "yes_token_id": yes_token_summary["token_id"],
-                "no_token_id": no_token_summary["token_id"],
-                "baseline_price": yes_price
-            }
-        except Exception as e:
-            logging.debug(f" -> Skipping market {market_summary.get('question', 'N/A')} due to error: {e}")
-            continue
-
-    logging.warning("No eligible markets found in this scan.")
+    logging.warning("No eligible Degen plays found in this scan.")
     return None
 
 if __name__ == '__main__':
