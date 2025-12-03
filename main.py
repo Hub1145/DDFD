@@ -1,11 +1,16 @@
 import json
 import time
 import logging
-import sys # Added for stdout reconfigure
-import io # Added for stdout reconfigure
-from py_clob_client.client import ClobClient
+try:
+    from py_clob_client.client import ClobClient
+except ImportError:
+    print("py_clob_client is not installed. Please install it with 'pip install py_clob_client'")
+    exit()
+from py_clob_client.clob_types import ApiCreds
 from market_scanner import scan_and_filter_markets
-from execution import enter_position, exit_position, emergency_market_sell
+from execution import buy_no_token, exit_position, emergency_market_sell
+
+import os
 
 class EmojiFormatter(logging.Formatter):
     """A custom logging formatter that adds emojis based on the log level."""
@@ -46,8 +51,9 @@ def setup_logging(config: dict):
 
 def main():
     """The main entry point for the trading bot."""
-    # Ensure stdout is reconfigured for UTF-8 early
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+    # Set console to UTF-8 on Windows
+    if os.name == 'nt':
+        os.system('chcp 65001')
 
     with open('config.json', 'r') as f:
         config = json.load(f)
@@ -55,10 +61,16 @@ def main():
     setup_logging(config)
     
     try:
-        # Read-only client for scanning
+        # Trading client with API credentials
+        creds = ApiCreds(
+            api_key=config["api"]["api_key"],
+            api_secret=config["api"]["api_secret"],
+            api_passphrase=config["api"]["api_passphrase"],
+        )
         client = ClobClient(
             host=config["api"]["host"],
             chain_id=config["api"]["chain_id"],
+            creds=creds
         )
         logging.info("Successfully initialized ClobClient.")
     except Exception as e:
@@ -82,32 +94,36 @@ def main():
                 else:
                     logging.info("No suitable market found. Will check positions and then sleep.")
 
-            # -- Step 2: Monitor the tracked market for a spike --
+            # -- Step 2: Execute strategy based on config --
             if tracked_market:
+                strategy = config["strategy"]["strategy_name"]
                 condition_id = tracked_market["condition_id"]
-                try:
-                    order_book = client.get_order_book(tracked_market["yes_token_id"])
-                    if order_book and order_book.bids and order_book.asks:
-                        current_yes_price = (float(order_book.bids[0].price) + float(order_book.asks[0].price)) / 2
-                        baseline_price = tracked_market["baseline_price"]
-                        diff = current_yes_price - baseline_price
 
-                        logging.info(f"Monitoring '{tracked_market['question'][:40]}...' | Base: {baseline_price:.2f} | Curr: {current_yes_price:.2f} | Diff: {diff:.2f}")
-
-                        if diff >= config["strategy"]["spike_threshold_absolute"]:
-                            logging.info(f"📈 Spike Detected in market: {tracked_market['question']}")
-                            entry_details = enter_position(client, tracked_market, config)
-                            if entry_details:
-                                active_positions[condition_id] = entry_details
-                                logging.info(f"Placed entry order {entry_details['order_id']}. Finding new market.")
-                            tracked_market = None
-                    else:
-                        logging.warning(f"Could not get order book for '{tracked_market['question']}'. Finding new market.")
-                        tracked_market = None
-
-                except Exception as e:
-                    logging.error(f"Error processing market {tracked_market.get('question', 'N/A')}: {e}")
+                if strategy == "degen":
+                    logging.info(f"Executing Degen strategy for: {tracked_market['question']}")
+                    entry_details = buy_no_token(client, tracked_market, config)
+                    if entry_details:
+                        active_positions[condition_id] = entry_details
                     tracked_market = None
+
+                elif strategy == "fade_the_pop":
+                    try:
+                        order_book = client.get_order_book(tracked_market["yes_token_id"])
+                        if order_book and order_book.bids and order_book.asks:
+                            current_yes_price = (float(order_book.bids[0].price) + float(order_book.asks[0].price)) / 2
+                            baseline_price = tracked_market["baseline_price"]
+                            diff = current_yes_price - baseline_price
+                            logging.info(f"Monitoring '{tracked_market['question'][:40]}...' | Diff: {diff:.2f}")
+
+                            if diff >= config["strategy"]["spike_threshold_absolute"]:
+                                logging.info(f"Spike detected for: {tracked_market['question']}")
+                                entry_details = buy_no_token(client, tracked_market, config)
+                                if entry_details:
+                                    active_positions[condition_id] = entry_details
+                                tracked_market = None
+                    except Exception as e:
+                        logging.error(f"Error processing market {tracked_market.get('question', 'N/A')}: {e}")
+                        tracked_market = None
 
             # -- Step 3: Manage active positions (check for fills) --
             filled_positions_to_exit = []
@@ -126,7 +142,22 @@ def main():
             for cid in filled_positions_to_exit:
                 del active_positions[cid]
 
-            # -- Step 4: Fallback for stuck Limit Sells --
+            # -- Step 4: Check for profit target --
+            for cid, pos in list(active_positions.items()):
+                try:
+                    order_book = client.get_order_book(pos["token_id"])
+                    if order_book and order_book.asks:
+                        current_price = float(order_book.asks[0].price)
+                        if current_price >= pos["entry_price"] * (1 + config["strategy"]["profit_target_percent"]):
+                            logging.info(f"Profit target reached for {pos['question']}. Exiting position.")
+                            exit_details = exit_position(client, pos, config)
+                            if exit_details:
+                                open_exit_orders[exit_details["order_id"]] = exit_details
+                            del active_positions[cid]
+                except Exception as e:
+                    logging.error(f"Could not check profit target for position {pos['order_id']}: {e}")
+
+            # -- Step 5: Fallback for stuck Limit Sells --
             stale_exits_to_cancel = []
             for oid, exit_details in list(open_exit_orders.items()):
                 if time.time() - exit_details["placed_at"] > 300: # 5 minutes
