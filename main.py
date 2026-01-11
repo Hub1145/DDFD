@@ -1,11 +1,12 @@
 import json
 import time
 import logging
-import sys # Added for stdout reconfigure
-import io # Added for stdout reconfigure
 from py_clob_client.client import ClobClient
+from py_clob_client.clob_types import ApiCreds
 from market_scanner import scan_and_filter_markets
-from execution import enter_position, exit_position, emergency_market_sell
+from execution import fade_the_pop, exit_position, emergency_market_sell
+
+import os
 
 class EmojiFormatter(logging.Formatter):
     """A custom logging formatter that adds emojis based on the log level."""
@@ -18,7 +19,11 @@ class EmojiFormatter(logging.Formatter):
     }
 
     def format(self, record):
-        emoji = self.LOG_LEVEL_EMOJIS.get(record.levelno, "")
+        if os.name == 'nt':  # Check if the OS is Windows
+            emoji = ""
+        else:
+            emoji = self.LOG_LEVEL_EMOJIS.get(record.levelno, "")
+
         record.msg = f"{emoji} {record.msg}" if emoji else record.msg
         return super().format(record)
 
@@ -46,19 +51,22 @@ def setup_logging(config: dict):
 
 def main():
     """The main entry point for the trading bot."""
-    # Ensure stdout is reconfigured for UTF-8 early
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-
     with open('config.json', 'r') as f:
         config = json.load(f)
 
     setup_logging(config)
     
     try:
-        # Read-only client for scanning
+        # Trading client with API credentials
+        creds = ApiCreds(
+            api_key=config["api"]["api_key"],
+            api_secret=config["api"]["api_secret"],
+            api_passphrase=config["api"]["api_passphrase"],
+        )
         client = ClobClient(
             host=config["api"]["host"],
             chain_id=config["api"]["chain_id"],
+            creds=creds
         )
         logging.info("Successfully initialized ClobClient.")
     except Exception as e:
@@ -69,7 +77,7 @@ def main():
     active_positions = {} # { condition_id: { ...details from enter_position... } }
     open_exit_orders = {} # { order_id: { ...details from exit_position... } }
 
-    logging.info("🚀 Starting main trading loop...")
+    logging.info("Starting main trading loop...")
     while True:
         try:
             # -- Step 1: Find a new market if we aren't tracking one --
@@ -95,15 +103,16 @@ def main():
                         logging.info(f"Monitoring '{tracked_market['question'][:40]}...' | Base: {baseline_price:.2f} | Curr: {current_yes_price:.2f} | Diff: {diff:.2f}")
 
                         if diff >= config["strategy"]["spike_threshold_absolute"]:
-                            logging.info(f"📈 Spike Detected in market: {tracked_market['question']}")
-                            entry_details = enter_position(client, tracked_market, config)
+                            logging.info(f"Spike Detected in market: {tracked_market['question']}")
+                            entry_details = fade_the_pop(client, tracked_market, config)
                             if entry_details:
                                 active_positions[condition_id] = entry_details
                                 logging.info(f"Placed entry order {entry_details['order_id']}. Finding new market.")
                             tracked_market = None
-                    else:
-                        logging.warning(f"Could not get order book for '{tracked_market['question']}'. Finding new market.")
-                        tracked_market = None
+
+                except Exception as e:
+                    logging.error(f"Error processing market {tracked_market.get('question', 'N/A')}: {e}")
+                    tracked_market = None
 
                 except Exception as e:
                     logging.error(f"Error processing market {tracked_market.get('question', 'N/A')}: {e}")
@@ -145,7 +154,7 @@ def main():
             logging.critical(f"An unexpected error occurred in the main loop: {e}", exc_info=True)
 
         poll_interval = config["strategy"]["poll_interval_seconds"]
-        logging.info(f"⏳ Waiting for {poll_interval} seconds before next cycle...")
+        logging.info(f"Waiting for {poll_interval} seconds before next cycle...")
         time.sleep(poll_interval)
 
 
